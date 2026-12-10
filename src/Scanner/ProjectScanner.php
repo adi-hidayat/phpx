@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Phpx\Scanner;
 
+use RecursiveCallbackFilterIterator;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use RuntimeException;
@@ -29,7 +30,7 @@ final class ProjectScanner
      *   directories: list<string>
      * }
      */
-    public function scan(string $projectDir, array $excludePatterns = []): array
+    public function scan(string $projectDir, array $excludePatterns = [], bool $respectGitignore = true): array
     {
         $root = realpath($projectDir);
         if ($root === false || !is_dir($root)) {
@@ -40,22 +41,45 @@ final class ProjectScanner
         $frameworks = $this->detectFrameworks($root, $composer);
         $primaryFramework = $frameworks[0] ?? 'native';
 
+        $gitignore = null;
+        if ($respectGitignore) {
+            $gitignore = new GitignoreMatcher();
+            $gitignore->addFile($root . '/.gitignore', '');
+        }
+
         $phpFiles = [];
         $otherFiles = [];
         $directories = [];
 
         $dirIterator = new RecursiveDirectoryIterator($root, RecursiveDirectoryIterator::SKIP_DOTS);
-        $iterator = new RecursiveIteratorIterator($dirIterator, RecursiveIteratorIterator::SELF_FIRST);
+        $filterIterator = new RecursiveCallbackFilterIterator(
+            $dirIterator,
+            function (SplFileInfo $current) use ($root, $excludePatterns, $gitignore): bool {
+                $fullPath = $current->getPathname();
+                $relative = ltrim(str_replace('\\', '/', substr($fullPath, strlen($root))), '/');
+                if ($relative === '') {
+                    return true;
+                }
+
+                $isDir = $current->isDir();
+                if ($this->shouldSkip($relative, $excludePatterns, $isDir, $gitignore)) {
+                    return false;
+                }
+
+                if ($isDir && $gitignore !== null) {
+                    $gitignore->addFile($fullPath . '/.gitignore', $relative);
+                }
+
+                return true;
+            }
+        );
+        $iterator = new RecursiveIteratorIterator($filterIterator, RecursiveIteratorIterator::SELF_FIRST);
 
         /** @var SplFileInfo $item */
         foreach ($iterator as $item) {
             $fullPath = $item->getPathname();
             $relative = ltrim(str_replace('\\', '/', substr($fullPath, strlen($root))), '/');
             if ($relative === '') {
-                continue;
-            }
-
-            if ($this->shouldSkip($relative, $excludePatterns)) {
                 continue;
             }
 
@@ -155,8 +179,12 @@ final class ProjectScanner
     /**
      * @param list<string> $excludePatterns
      */
-    private function shouldSkip(string $relative, array $excludePatterns): bool
-    {
+    private function shouldSkip(
+        string $relative,
+        array $excludePatterns,
+        bool $isDir = false,
+        ?GitignoreMatcher $gitignore = null
+    ): bool {
         $parts = explode('/', $relative);
         foreach ($parts as $part) {
             if (in_array($part, self::ALWAYS_SKIP_DIRS, true)) {
@@ -172,6 +200,10 @@ final class ProjectScanner
             if ($relative === $pattern || str_starts_with($relative, $pattern . '/') || fnmatch($pattern, $relative)) {
                 return true;
             }
+        }
+
+        if ($gitignore !== null && $gitignore->isIgnored($relative, $isDir)) {
+            return true;
         }
 
         return false;

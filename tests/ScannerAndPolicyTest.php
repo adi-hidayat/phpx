@@ -6,6 +6,7 @@ namespace Phpx\Tests;
 
 use Phpx\Config\ProtectionPolicy;
 use Phpx\Parser\AstParser;
+use Phpx\Scanner\GitignoreMatcher;
 use Phpx\Scanner\ProjectScanner;
 use Phpx\Transformer\CodeTransformer;
 use PHPUnit\Framework\TestCase;
@@ -62,5 +63,74 @@ final class ScannerAndPolicyTest extends TestCase
         @unlink($base . '/composer.json');
         @rmdir($base . '/app');
         @rmdir($base);
+    }
+
+    public function testGitignoreMatcherHandlesCommonAndNestedPatterns(): void
+    {
+        $matcher = new GitignoreMatcher();
+        $matcher->addRulesFromString(<<<'GITIGNORE'
+        # Comment
+        /vendor/
+        *.log
+        !important.log
+        .env
+        public/build/
+        **/temp/*.php
+        cache/
+        GITIGNORE);
+
+        // Nested .gitignore like Laravel's storage/logs/.gitignore
+        $matcher->addRulesFromString("*\n!.gitignore\n", 'storage/logs');
+
+        $this->assertTrue($matcher->isIgnored('vendor', true));
+        $this->assertTrue($matcher->isIgnored('vendor/autoload.php', false));
+        $this->assertFalse($matcher->isIgnored('app/vendor/Helper.php', false));
+
+        $this->assertTrue($matcher->isIgnored('app.log', false));
+        $this->assertTrue($matcher->isIgnored('storage/app.log', false));
+        $this->assertFalse($matcher->isIgnored('important.log', false));
+
+        $this->assertTrue($matcher->isIgnored('.env', false));
+        $this->assertTrue($matcher->isIgnored('sub/.env', false));
+
+        $this->assertTrue($matcher->isIgnored('public/build', true));
+        $this->assertTrue($matcher->isIgnored('public/build/app.js', false));
+
+        $this->assertTrue($matcher->isIgnored('temp/foo.php', false));
+        $this->assertTrue($matcher->isIgnored('a/b/temp/foo.php', false));
+
+        // cache/ is dir-only, so a file named 'cache' is not ignored, while dir 'cache' is
+        $this->assertFalse($matcher->isIgnored('cache', false));
+        $this->assertTrue($matcher->isIgnored('cache', true));
+
+        // Nested .gitignore
+        $this->assertTrue($matcher->isIgnored('storage/logs/laravel.log', false));
+        $this->assertFalse($matcher->isIgnored('storage/logs/.gitignore', false));
+    }
+
+    public function testProjectScannerSkipsGitignoredFiles(): void
+    {
+        $base = sys_get_temp_dir() . '/phpx-gitignore-scan-' . bin2hex(random_bytes(4));
+        mkdir($base . '/app', 0755, true);
+        mkdir($base . '/vendor', 0755, true);
+        mkdir($base . '/storage/logs', 0755, true);
+
+        file_put_contents($base . '/.gitignore', "/vendor/\n.env\n*.log\n");
+        file_put_contents($base . '/storage/logs/.gitignore', "*\n!.gitignore\n");
+        file_put_contents($base . '/app/Service.php', "<?php\nclass Service {}\n");
+        file_put_contents($base . '/vendor/autoload.php', "<?php\n");
+        file_put_contents($base . '/.env', "APP_KEY=secret\n");
+        file_put_contents($base . '/debug.log', "log\n");
+        file_put_contents($base . '/storage/logs/laravel.log', "log\n");
+
+        $scan = (new ProjectScanner())->scan($base);
+        $phpPaths = array_column($scan['php_files'], 'path');
+        $otherPaths = array_column($scan['other_files'], 'path');
+
+        $this->assertSame(['app/Service.php'], $phpPaths);
+        $this->assertNotContains('.env', $otherPaths);
+        $this->assertNotContains('debug.log', $otherPaths);
+        $this->assertNotContains('storage/logs/laravel.log', $otherPaths);
+        $this->assertContains('.gitignore', $otherPaths);
     }
 }

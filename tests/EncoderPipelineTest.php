@@ -71,4 +71,39 @@ final class EncoderPipelineTest extends TestCase
             $this->assertSame('Hi World', implode("\n", $output));
         }
     }
+
+    public function testEncodeDoesNotBuildGitignoredFilesAndDirectories(): void
+    {
+        $base = sys_get_temp_dir() . '/phpx-enc-gi-' . bin2hex(random_bytes(4));
+        $src = $base . '/src';
+        $dist = $base . '/dist';
+        $keys = $base . '/keys';
+
+        mkdir($src . '/app', 0755, true);
+        mkdir($src . '/vendor/pkg', 0755, true);
+        mkdir($src . '/build', 0755, true);
+
+        file_put_contents($src . '/.gitignore', "/vendor/\nbuild/\n.env\n*.log\n");
+        file_put_contents($src . '/app/Hello.php', "<?php\nfunction hello(): string { return 'ok'; }\n");
+        file_put_contents($src . '/vendor/pkg/Lib.php', "<?php\nclass Lib {}\n");
+        file_put_contents($src . '/build/bundle.js', "console.log('ignored');\n");
+        file_put_contents($src . '/.env', "SECRET=123\n");
+        file_put_contents($src . '/app.log', "ignored log\n");
+        file_put_contents($src . '/README.txt', "keep me\n");
+
+        $profile = (new KeyManager($keys))->create('gi-key');
+        $report = (new EncoderPipeline())->encode($src, $dist, $profile);
+
+        $this->assertTrue($report['success']);
+        $this->assertSame(1, $report['stats']['encrypted']);
+        $this->assertFileExists($dist . '/app/Hello.php');
+        $this->assertFileExists($dist . '/README.txt');
+
+        $this->assertFileDoesNotExist($dist . '/vendor/pkg/Lib.php');
+        $this->assertDirectoryDoesNotExist($dist . '/vendor');
+        $this->assertFileDoesNotExist($dist . '/build/bundle.js');
+        $this->assertDirectoryDoesNotExist($dist . '/build');
+        $this->assertFileDoesNotExist($dist . '/.env');
+        $this->assertFileDoesNotExist($dist . '/app.log');
+    }
 }
